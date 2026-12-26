@@ -1,0 +1,158 @@
+---
+- name: Install Ubuntu dependencies
+  hosts: ubuntu
+  become: true
+
+  tasks:
+    - name: Install system packages
+      ansible.builtin.apt:
+        name:
+          - python3
+          - python3-venv
+          - openjdk-17-jdk-headless
+        state: present
+        update_cache: true
+
+# На CentOS 7 по умолчанию установлен Python 2.7
+# До установки Python 3.8 используем raw, который не требует Python
+- name: Install CentOS dependencies
+  hosts: centos
+  become: true
+  gather_facts: false
+
+  tasks:
+    # CentOS 7 больше не поддерживается, поэтому используем архивные репозитории Vault
+    - name: Configure CentOS Vault repositories
+      ansible.builtin.raw: |
+        set -e
+        if grep -qE '^mirrorlist=|^#baseurl=http://mirror.centos.org' /etc/yum.repos.d/CentOS-Base.repo; then
+          sed -i \
+            -e 's/^mirrorlist=/#mirrorlist=/g' \
+            -e 's|^#baseurl=http://mirror.centos.org/centos/$releasever|baseurl=https://vault.centos.org/7.9.2009|g' \
+            /etc/yum.repos.d/CentOS-Base.repo
+          echo REPOS_CONFIGURED
+        fi
+      register: repos_result
+      changed_when: "'REPOS_CONFIGURED' in repos_result.stdout"
+
+    - name: Install system packages
+      ansible.builtin.raw: |
+        yum install -y gcc make wget openssl-devel \
+          bzip2-devel libffi-devel zlib-devel \
+          xz-devel java-11-openjdk-headless
+      register: yum_result
+      changed_when: "'Nothing to do' not in yum_result.stdout"
+
+    # Используем altinstall, чтобы не заменять системный Python
+    - name: Install Python 3.8
+      ansible.builtin.raw: |
+        set -e
+        if [ ! -x /usr/local/bin/python3.8 ]; then
+          cd /tmp
+          wget https://www.python.org/ftp/python/3.8.20/Python-3.8.20.tgz
+          tar -xzf Python-3.8.20.tgz
+          cd Python-3.8.20
+          ./configure
+          make -j2
+          make altinstall
+          cd /tmp
+          rm -rf Python-3.8.20 Python-3.8.20.tgz
+          echo PYTHON_INSTALLED
+        fi
+      register: python_result
+      changed_when: "'PYTHON_INSTALLED' in python_result.stdout"
+
+- name: Install wiki-collocations application
+  hosts: all
+  become: true
+  gather_facts: false
+
+  vars:
+    ansible_python_interpreter: "{{ '/usr/local/bin/python3.8' if 'centos' in group_names else '/usr/bin/python3' }}"
+    package_name: "{{ 'wiki-collocations_1.0_all.deb' if 'ubuntu' in group_names else 'wiki-collocations-1.0-1.noarch.rpm' }}"
+    build_job: "{{ 'build_deb' if 'ubuntu' in group_names else 'build_rpm' }}"
+
+    # Настройки GitLab передаются через переменные окружения
+    gitlab_url: "{{ lookup('env', 'GITLAB_URL') | default('https://gitlab.com', true) }}"
+    gitlab_project: "{{ lookup('env', 'GITLAB_PROJECT') }}"
+    gitlab_ref: "main"
+
+    use_local_packages: false
+    app_dir: /opt/wiki-collocations
+
+  tasks:
+    - name: Validate GitLab configuration
+      ansible.builtin.assert:
+        that:
+          - gitlab_project | length > 0
+          - lookup('env', 'GITLAB_TOKEN') | length > 0
+        fail_msg: "Set GITLAB_PROJECT and GITLAB_TOKEN before deployment."
+      when: not (use_local_packages | bool)
+
+    - name: Download package from GitLab
+      ansible.builtin.get_url:
+        url: "{{ gitlab_url }}/api/v4/projects/{{ gitlab_project | urlencode | replace('/', '%2F') }}/jobs/artifacts/{{ gitlab_ref }}/raw/dist/{{ package_name }}?job={{ build_job }}"
+        headers:
+          PRIVATE-TOKEN: "{{ lookup('env', 'GITLAB_TOKEN') }}"
+        dest: "/tmp/{{ package_name }}"
+        mode: "0644"
+        force: true
+        unredirected_headers:
+          - PRIVATE-TOKEN
+      register: downloaded_package_result
+      no_log: true
+      when: not (use_local_packages | bool)
+
+    - name: Copy local package
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../dist/{{ package_name }}"
+        dest: "/tmp/{{ package_name }}"
+        mode: "0644"
+      register: local_package_result
+      when: use_local_packages | bool
+
+    - name: Install DEB package
+      ansible.builtin.apt:
+        deb: "/tmp/{{ package_name }}"
+        state: present
+      when: "'ubuntu' in group_names"
+
+    # Проверяем наличие RPM-пакета на CentOS
+    - name: Check installed RPM package
+      ansible.builtin.command:
+        cmd: rpm -q wiki-collocations
+      register: rpm_check
+      changed_when: false
+      failed_when: rpm_check.rc not in [0, 1]
+      when: "'centos' in group_names"
+
+    - name: Install RPM package
+      ansible.builtin.command:
+        cmd: "rpm -Uvh --replacepkgs /tmp/{{ package_name }}"
+      when:
+        - "'centos' in group_names"
+        - >
+          rpm_check.rc != 0 or
+          (local_package_result.changed | default(false)) or
+          (downloaded_package_result.changed | default(false))
+
+    - name: Create virtual environment
+      ansible.builtin.command:
+        cmd: "{{ ansible_python_interpreter }} -m venv {{ app_dir }}/venv"
+        creates: "{{ app_dir }}/venv/bin/python"
+
+    - name: Install Python dependencies
+      ansible.builtin.pip:
+        requirements: "{{ app_dir }}/requirements.txt"
+        virtualenv: "{{ app_dir }}/venv"
+
+    - name: Run application
+      ansible.builtin.command:
+        cmd: "{{ app_dir }}/venv/bin/python task2_df.py --articles articles.tsv --stop-words stop_words.txt --min-count 3"
+        chdir: "{{ app_dir }}"
+      register: app_result
+      changed_when: false
+
+    - name: Show application output
+      ansible.builtin.debug:
+        var: app_result.stdout_lines

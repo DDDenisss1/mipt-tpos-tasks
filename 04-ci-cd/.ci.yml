@@ -1,0 +1,51 @@
+stages:
+  - test
+  - build
+
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "dev"'
+
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME == "dev" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "staging"'
+
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME == "staging" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "main"'
+
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "main"'
+
+    - when: never
+
+test_ubuntu:
+  stage: test
+  image: dddenisss111/wiki-spark-ubuntu:1.0
+  script:
+    - python -m pytest tests/ -v
+
+test_centos:
+  stage: test
+  image: dddenisss111/wiki-spark-centos:1.0
+  script:
+    - python -m pytest tests/ -v
+
+build_deb:
+  stage: build
+  image: dddenisss111/wiki-spark-ubuntu:1.0
+  script:
+    - bash packaging/build_deb.sh
+  artifacts:
+    paths:
+      - dist/wiki-collocations_1.0_all.deb
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == "main"'
+
+build_rpm:
+  stage: build
+  image: dddenisss111/wiki-spark-centos:1.0
+  script:
+    - bash packaging/build_rpm.sh
+  artifacts:
+    paths:
+      - dist/wiki-collocations-1.0-1.noarch.rpm
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == "main"'

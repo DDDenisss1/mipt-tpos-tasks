@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+
+# Spark
+spark-warehouse/
+metastore_db/
+derby.log
+
+# Packaging
+dist/
+build/
+*.deb
+*.rpm
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+
+# Ansible
+*.retry
+ansible/inventory.ini

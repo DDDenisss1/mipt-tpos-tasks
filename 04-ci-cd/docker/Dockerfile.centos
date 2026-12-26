@@ -1,0 +1,38 @@
+FROM centos:7
+
+RUN sed -i \
+    -e 's/^mirrorlist=/#mirrorlist=/g' \
+    -e 's|^#baseurl=http://mirror.centos.org/centos/$releasever|baseurl=https://vault.centos.org/7.9.2009|g' \
+    /etc/yum.repos.d/CentOS-Base.repo
+
+RUN yum install -y \
+    gcc \
+    make \
+    wget \
+    openssl-devel \
+    bzip2-devel \
+    libffi-devel \
+    zlib-devel \
+    xz-devel \
+    java-11-openjdk-headless \
+    rpm-build \
+    && yum clean all
+
+RUN wget https://www.python.org/ftp/python/3.8.20/Python-3.8.20.tgz \
+    && tar -xzf Python-3.8.20.tgz \
+    && cd Python-3.8.20 \
+    && ./configure \
+    && make -j2 \
+    && make altinstall \
+    && cd .. \
+    && rm -rf Python-3.8.20 Python-3.8.20.tgz
+
+RUN python3.8 -m venv /opt/venv
+
+ENV PATH="/opt/venv/bin:$PATH"
+
+COPY requirements.txt /tmp/requirements.txt
+
+RUN pip install --no-cache-dir -r /tmp/requirements.txt
+
+WORKDIR /app
