@@ -68,7 +68,7 @@ docker compose up -d --build
 
 В docker-compose.yaml должно быть прописано, что сервисы filler и web собираются при вызове команды проверки.
 
-## Локальная проверка
+## 🧪 Локальная проверка
 
 ```bash
 docker compose ps -a
@@ -82,3 +82,62 @@ docker compose down
 Настоящий `.env` не добавляется в Git. Для повторного запуска данные
 сохраняются в volume; для полного удаления учебной базы используйте
 `docker compose down -v` (удаляет данные).
+
+
+---
+
+## 📕 Кэш docker registry
+В исходном задании проверяющая инфраструктура использовала локальный кэширующий registry для обхода лимитов загрузки образов. Перед запуском тестов выполнялся pre-pull образов из Compose и Dockerfile. Ниже — исторический пример логики проверяющего, с условным именем registry; для локального запуска он не нужен.
+
+```bash
+# image pre-pull
+if [ -f "docker-compose.yaml" ]; then
+  DC_FILE="docker-compose.yaml"
+else
+  if [ -f "docker-compose.yml" ]; then
+    DC_FILE="docker-compose.yml"
+  else
+    FAIL "Файл docker-compose.yaml(.yml) не найден в корне проекта"
+    exit 1
+  fi
+fi
+
+grep "image:" "${DC_FILE}" | grep -oE "[^ ]*" | tail -n1 > _images.txt || :
+grep "dockerfile:" "${DC_FILE}" | grep -oE "[^ ]*" | tail -n1 > _dockerfiles_list.txt || :
+find . -type f -name "Dockerfile" > _dockerfiles_list.txt
+
+while read dockerfile; do
+  grep "FROM" "${dockerfile}" | grep -oE "[^ ]*" | grep -v -e "FROM" -e "AS" -e -- | head -n1 >> _images.txt
+done < _dockerfiles_list.txt
+LOG "found images:"
+cat _images.txt
+
+while read image; do
+  docker image pull registry-cache.example.invalid/${image} || :
+done < _images.txt
+```
+
+**Исторический пример инициализации dind в изолированном CI-окружении** (не используйте Docker API без TLS вне изолированной учебной среды)
+```yaml
+image:
+  name: docker:rc-dind
+  entrypoint: [""]
+  pull_policy: if-not-present
+
+services:
+  - name: docker:dind
+    alias: dind
+
+variables:
+  DOCKER_TLS_CERTDIR: ""
+  DOCKER_HOST: tcp://dind:2375
+  DOCKER_DRIVER: overlay2
+  CI_DEPENDENCY_PROXY_SERVER: registry-cache.example.invalid
+
+  DOCKER_BUILDKIT: 1
+  BUILDKIT_INLINE_CACHE: 1
+  COMPOSE_DOCKER_CLI_BUILD: 1
+```
+
+
+[Подробное описание архитектуры](DESCRIPTION%20TASK.md) · [Чему я научился](LEARNINGS.md).

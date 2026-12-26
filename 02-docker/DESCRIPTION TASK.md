@@ -25,7 +25,7 @@
 ├── data.csv                  # Данные для загрузки в БД
 ├── filler/                   # Сервис заполнения БД
 │   ├── Dockerfile
-│   ── filler.py
+│   └── filler.py
 └── web/                      # Веб-приложение
     ├── Dockerfile
     └── app.py
@@ -41,10 +41,10 @@ db:
   image: mariadb:11.4
   restart: unless-stopped
   environment:
-    MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD}
+    MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:?Set MARIADB_ROOT_PASSWORD in .env}
     MARIADB_DATABASE: ${DB_NAME}
     MARIADB_USER: ${DB_USER}
-    MARIADB_PASSWORD: ${DB_PASSWORD}
+    MARIADB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
   volumes:
     - db_data:/var/lib/mysql
   healthcheck:
@@ -67,7 +67,7 @@ db:
    - `db_data:/var/lib/mysql` — данные сохраняются между перезапусками
    - При `docker compose down` volume не удаляется (нужен флаг `-v`)
 
-3. **Именованный контейнер:**
+3. **Сетевое имя сервиса:**
    - Сервис `db` доступен по имени внутри сети Compose
 
 ---
@@ -109,6 +109,7 @@ def connect():
     )
 
 def main():
+    rows = read_csv()
     connection = None
     for attempt in range(30):
         try:
@@ -116,18 +117,20 @@ def main():
             break
         except pymysql.MySQLError as error:
             print(f"Waiting for database ({attempt + 1}/30): {error}")
-            time.sleep(2)
+            if attempt < 29:
+                time.sleep(2)
 ```
 
 **Почему retry logic?**
 - HealthCheck гарантирует готовность БД, но есть race condition
 - Сеть между контейнерами может быть ещё не готова
-- 30 попыток × 2 сек = до 60 секунд ожидания
+- До 30 попыток с паузой 2 секунды между ними (плюс время подключения)
 
 **2. Валидация CSV:**
 ```python
-def read_csv():
-    with open("/app/data.csv", "r", encoding="utf-8-sig", newline="") as file:
+def read_csv(path=None):
+    with open(path or os.environ.get("CSV_PATH", "/app/data.csv"),
+              "r", encoding="utf-8-sig", newline="") as file:
         reader = csv.DictReader(file)
         
         if not reader.fieldnames or not {"name", "age"}.issubset(set(reader.fieldnames)):
@@ -138,7 +141,7 @@ def read_csv():
             name = (row.get("name") or "").strip()
             age_value = row.get("age")
             
-            if not name or age_value is None:
+            if not name or len(name) > 255 or age_value is None:
                 raise ValueError(f"Invalid CSV data at line {line_number}")
             
             try:
@@ -146,13 +149,19 @@ def read_csv():
             except (TypeError, ValueError) as error:
                 raise ValueError(f"Invalid age at line {line_number}: {age_value!r}") from error
             
+            if not -(2**31) <= age < 2**31:
+                raise ValueError(f"Age outside INT range at line {line_number}")
             rows.append((name, age))
+
+        if not rows:
+            raise ValueError("CSV contains no data rows")
+        return rows
 ```
 
 **Почему такая строгая валидация?**
 - `encoding="utf-8-sig"` — обработка BOM (Byte Order Mark) в CSV
 - Проверка наличия колонок `name` и `age`
-- Проверка каждой строки на корректность
+- Проверка непустого имени длиной до 255 символов, диапазона INT для age и наличия строк данных
 - Конвертация `age` в `int` с обработкой ошибок
 - Нумерация строк с 2 (после заголовка) для понятных ошибок
 
@@ -185,14 +194,13 @@ print(f"CSV processed: {len(rows)} rows, {inserted_count} new rows inserted")
 **Почему проверка на дубликаты?**
 - Скрипт может запускаться несколько раз (restart, пересборка)
 - `IF NOT EXISTS` для таблицы — защита от повторного создания
-- Проверка `SELECT 1 WHERE name = %s AND age = %s` — идемпотентность
+- Проверка `SELECT 1 WHERE name = %s AND age = %s` — повторный последовательный импорт не создаёт дубликаты. При конкурентных загрузках без UNIQUE-ограничения возможна гонка.
 - Транзакция с `commit()` только после всех вставок
-- `rollback()` при ошибке — атомарность операции
+- `rollback()` при ошибке отменяет вставки; DDL в MariaDB может выполнять implicit commit
 
 **4. Обработка ошибок:**
 ```python
 try:
-    rows = read_csv()
     # ... загрузка в БД
     connection.commit()
 except Exception:
@@ -219,7 +227,7 @@ filler:
     DB_PORT: ${DB_PORT}
     DB_NAME: ${DB_NAME}
     DB_USER: ${DB_USER}
-    DB_PASSWORD: ${DB_PASSWORD}
+    DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
   volumes:
     - ./data.csv:/app/data.csv:ro
   depends_on:
@@ -298,13 +306,14 @@ def get_rows():
                 connection.close()
         except pymysql.MySQLError as error:
             last_error = error
-            time.sleep(2)
+            if attempt < 9:
+                time.sleep(2)
     raise last_error
 ```
 
 **Почему retry в `get_rows()`?**
 - БД может временно отказать в подключении
-- 10 попыток × 2 сек = до 20 секунд
+- До 10 попыток с паузой 2 секунды (плюс время подключения)
 - Graceful degradation вместо мгновенной ошибки 500
 
 **3. Multiple endpoints:**
@@ -343,7 +352,7 @@ def health():
 
 **Назначение:**
 - Проверка доступности сервиса + подключения к БД
-- Kubernetes/Docker Swarm используют для liveness/readiness probes
+- Подходит как проверка доступности зависимости (readiness); отдельный liveness probe лучше не связывать с БД
 - Возвращает 503 если БД недоступна
 
 **5. Запуск сервера:**
@@ -369,7 +378,7 @@ web:
     DB_PORT: ${DB_PORT}
     DB_NAME: ${DB_NAME}
     DB_USER: ${DB_USER}
-    DB_PASSWORD: ${DB_PASSWORD}
+    DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
   ports:
     - "8000:8000"
   depends_on:
