@@ -2,6 +2,12 @@ import http.server
 import socketserver
 import argparse
 import time
+
+
+class Server(socketserver.TCPServer):
+    allow_reuse_address = True
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == '/healthcheck':
@@ -23,7 +29,10 @@ if __name__ == '__main__':
 
     print(f"Starting server on port {args.port}", flush=True)
     try:
-        with socketserver.TCPServer(("", args.port), Handler) as httpd:
+        with Server(("", args.port), Handler) as httpd:
             httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
     except Exception as e:
         print(f"Server crashed: {e}", flush=True)
+        raise SystemExit(1)

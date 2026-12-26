@@ -10,6 +10,8 @@ network:
 EOF
 
 chmod 600 /etc/netplan/99-hostonly.yaml
-chmod 600 /etc/netplan/01-netcfg.yaml
+if [ -f /etc/netplan/01-netcfg.yaml ]; then
+    chmod 600 /etc/netplan/01-netcfg.yaml
+fi
 
 netplan apply

@@ -12,7 +12,7 @@
     name: Update nginx uptime
     minute: "*"
     user: root
-    job: /usr/local/bin/update_nginx_uptime.sh
+    job: "/usr/local/bin/update_nginx_uptime.sh {{ service_json_path | quote }}"
 
 - name: Check cron process
   ansible.builtin.shell: pgrep -x cron || pgrep -x crond

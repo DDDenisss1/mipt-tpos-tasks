@@ -113,3 +113,23 @@
 ## ⚠️ Штрафы
 
 - −20% за невыполнение каждого пункта хотя бы на одной из требуемых ОС.
+
+
+## Локальный запуск
+
+Используйте отдельную учебную VM, а не рабочую систему: playbook
+устанавливает пакеты и меняет конфигурацию nginx и cron.
+
+```bash
+python -m pip install ansible-core==2.16.14
+ansible-playbook -i inventory.ini playbook.yml --syntax-check
+ansible-playbook -i inventory.ini playbook.yml --ask-pass --ask-become-pass
+```
+
+Создайте собственный inventory с адресами и пользователями виртуальных
+машин. Для CentOS 7 штатный Python — 2.7; версия Ansible должна поддерживать
+этот интерпретатор. CentOS 7 и Python 2.x используются только ради совместимости
+с учебной средой и не рекомендуются для новых рабочих систем.
+
+Переменные `service_title`, `service_port`, `service_json_path` можно
+переопределять. При повреждении JSON роль восстанавливает начальное состояние.

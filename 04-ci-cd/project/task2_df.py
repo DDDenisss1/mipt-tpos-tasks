@@ -6,16 +6,19 @@ import argparse
 from pyspark.sql import SparkSession
 from pyspark.sql.functions import (
     col, regexp_replace, lower, split, posexplode,
-    concat_ws, count, log, lead, lit
+    concat_ws, count, log, lead, lit, trim, monotonically_increasing_id
 )
 from pyspark.sql.window import Window
 from pyspark.sql.types import StructType, StructField, LongType, StringType
 
 
 def calculate_collocations(spark, articles_path, stop_words_path, min_count=500):
+    if min_count < 1:
+        raise ValueError("min_count must be positive")
+
     # Загружаем список стоп-слов и статьи Wikipedia
     stop_words_df = spark.read.text(stop_words_path) \
-        .withColumnRenamed("value", "stop")
+        .select(lower(trim(col("value"))).alias("stop"))
 
     schema = StructType([
         StructField("id", LongType(), True),
@@ -29,13 +32,17 @@ def calculate_collocations(spark, articles_path, stop_words_path, min_count=500)
         schema=schema
     )
 
-    processed_df = articles_df.withColumn(
+    # Строки с некорректным ID отбрасываем; отдельный ключ строки не
+    # позволяет соединять слова даже при повторении ID статей.
+    processed_df = articles_df.filter(col("id").isNotNull()).withColumn(
+        "article_row", monotonically_increasing_id()
+    ).withColumn(
         "words",
-        split(lower(col("text")), " ")
+        split(lower(col("text")), r"\s+")
     )
 
     exploded_df = processed_df.select(
-        col("id"),
+        col("article_row"),
         posexplode(col("words")).alias("pos", "word")
     )
 
@@ -62,8 +69,8 @@ def calculate_collocations(spark, articles_path, stop_words_path, min_count=500)
     word_counts_df.cache()
 
     # Формируем биграммы из соседних слов после фильтрации
-    # Разбиение по id исключает объединение слов из разных статей
-    window_spec = Window.partitionBy("id").orderBy("pos")
+    # Разбиение по ключу строки исключает объединение слов из разных статей
+    window_spec = Window.partitionBy("article_row").orderBy("pos")
 
     bigrams_df = valid_words_df \
         .withColumn("next_word", lead("word").over(window_spec)) \
@@ -143,6 +150,8 @@ def main():
     parser.add_argument("--min-count", type=int, default=500)
 
     args = parser.parse_args()
+    if args.min_count < 1:
+        parser.error("--min-count must be positive")
 
     # Ограничиваем ресурсы Spark для запуска в контейнерах и виртуальных машинах
     spark = SparkSession.builder \

@@ -4,28 +4,51 @@
     path: "{{ service_json_path }}"
   register: service_state_stat
 
-- name: Read existing service state
-  ansible.builtin.slurp:
-    src: "{{ service_json_path }}"
-  register: service_state_content
-  when: service_state_stat.stat.exists
-
-- name: Get current service title
+- name: Initialize current state
   ansible.builtin.set_fact:
-    current_service_title: "{{ (service_state_content.content | b64decode | from_json).title }}"
+    current_service_state: {}
+
+- name: Read existing service state
   when:
     - service_state_stat.stat.exists
     - (service_state_stat.stat.size | int) > 0
+  block:
+    - name: Read JSON file
+      ansible.builtin.slurp:
+        src: "{{ service_json_path }}"
+      register: service_state_content
+
+    - name: Parse JSON state
+      ansible.builtin.set_fact:
+        current_service_state: "{{ service_state_content.content | b64decode | from_json }}"
+  rescue:
+    - name: Reset invalid JSON
+      ansible.builtin.set_fact:
+        current_service_state: {}
+
+- name: Check state directory
+  ansible.builtin.stat:
+    path: "{{ service_json_path | dirname }}"
+  register: service_state_directory
+
+- name: Create state directory if missing
+  ansible.builtin.file:
+    path: "{{ service_json_path | dirname }}"
+    state: directory
+    mode: '0755'
+  when: not service_state_directory.stat.exists
 
 - name: Create or reset service state
   ansible.builtin.copy:
     dest: "{{ service_json_path }}"
     content: "{{ {'title': service_title, 'uptime': 0} | to_nice_json }}\n"
-    owner: root
-    group: root
+    owner: "{{ service_state_owner | default('root') }}"
+    group: "{{ service_state_group | default('root') }}"
     mode: '0644'
-  when: >
-    not service_state_stat.stat.exists
-    or (service_state_stat.stat.size | int) == 0
-    or current_service_title | default('') != service_title
+  when: >-
+    current_service_state is not mapping
+    or current_service_state.title | default('') != service_title
+    or current_service_state.uptime is not defined
+    or current_service_state.uptime is not number
+    or current_service_state.uptime < 0
   notify: Restart nginx

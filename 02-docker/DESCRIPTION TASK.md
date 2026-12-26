@@ -21,7 +21,7 @@
 ```
 .
 ├── docker-compose.yaml       # Оркестрация всех сервисов
-├── .env                      # Переменные окружения
+├── .env.example              # Шаблон локальных переменных окружения
 ├── data.csv                  # Данные для загрузки в БД
 ├── filler/                   # Сервис заполнения БД
 │   ├── Dockerfile
@@ -39,11 +39,10 @@
 ```yaml
 db:
   image: mariadb:11.4
-  container_name: hwdocker-db
   restart: unless-stopped
   environment:
     MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD}
-    MARIADB_DATABASE: ${MARIADB_DATABASE}
+    MARIADB_DATABASE: ${DB_NAME}
     MARIADB_USER: ${DB_USER}
     MARIADB_PASSWORD: ${DB_PASSWORD}
   volumes:
@@ -69,7 +68,7 @@ db:
    - При `docker compose down` volume не удаляется (нужен флаг `-v`)
 
 3. **Именованный контейнер:**
-   - `container_name: hwdocker-db` — предсказуемое имя для отладки
+   - Сервис `db` доступен по имени внутри сети Compose
 
 ---
 
@@ -402,7 +401,6 @@ web:
 
 ```env
 MARIADB_ROOT_PASSWORD=local_root_password
-MARIADB_DATABASE=ServiceDB
 DB_HOST=db
 DB_PORT=3306
 DB_NAME=ServiceDB
@@ -433,6 +431,7 @@ DB_PASSWORD=local_app_password
 ### 1. Сборка и запуск
 
 ```bash
+cp .env.example .env
 docker compose up -d --build
 ```
 
@@ -493,13 +492,13 @@ curl http://localhost:8000/health
 
 ```bash
 # Подключение к БД
-docker exec -it hwdocker-db mysql -u appuser -p ServiceDB
+docker compose exec db mariadb -u appuser -p ServiceDB
 
 # SQL запрос
 mysql> SELECT * FROM data;
 
 # Просмотр переменных в контейнере
-docker exec web env | grep DB
+docker compose exec web printenv DB_HOST DB_PORT DB_NAME DB_USER
 
 # Перезапуск одного сервиса
 docker compose up -d --build web

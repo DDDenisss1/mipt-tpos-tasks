@@ -3,7 +3,7 @@ server {
     server_name _;
 
     location = /service_data {
-        alias {{ service_json_path }};
+        alias "{{ service_json_path }}";
         default_type application/json;
     }
 
