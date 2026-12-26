@@ -122,7 +122,7 @@ def main():
 ```
 
 **Почему retry logic?**
-- HealthCheck гарантирует готовность БД, но есть race condition
+- Healthcheck подтверждает готовность БД на момент проверки, но подключение позже всё равно может временно завершиться ошибкой
 - Сеть между контейнерами может быть ещё не готова
 - До 30 попыток с паузой 2 секунды между ними (плюс время подключения)
 
@@ -165,7 +165,7 @@ def read_csv(path=None):
 - Конвертация `age` в `int` с обработкой ошибок
 - Нумерация строк с 2 (после заголовка) для понятных ошибок
 
-**3. Idempotent загрузка данных:**
+**3. Идемпотентная загрузка данных:**
 ```python
 with connection.cursor() as cursor:
     cursor.execute("""
@@ -212,7 +212,7 @@ finally:
 
 **Почему `autocommit=False`?**
 - Явный контроль транзакций
-- `rollback()` при любой ошибке — целостность данных
+- `rollback()` при ошибке отменяет неподтверждённые операции вставки (DDL может выполнять implicit commit)
 - `finally` гарантирует закрытие соединения
 
 ### docker-compose конфигурация
@@ -515,17 +515,17 @@ docker compose up -d --build web
 
 ---
 
-## ️ Ключевые решения и компромиссы
+## ⚙️ Ключевые решения и компромиссы
 
 | Решение | Альтернатива | Почему выбрано |
 |---|---|---|
 | **PyMySQL вместо mysqlclient** | mysql-connector-python | Pure Python, не требует компиляции C-расширений в Docker |
 | **Retry logic в коде** | `depends_on` без retry | Защита от race condition между готовностью сети и БД |
-| **Idempotent загрузка** | `TRUNCATE TABLE` + INSERT | Можно перезапускать filler без потери данных |
+| **Идемпотентная загрузка** | `TRUNCATE TABLE` + INSERT | Повторный последовательный запуск добавляет только отсутствующие пары name/age |
 | **Bind mount для CSV** | COPY в образ | Проверяющий подменяет файл без пересборки образа |
 | **DictCursor** | Default cursor | Прямая сериализация в JSON без преобразований |
 | **Multiple endpoints** | Один `/api/data` | Гибкость для клиента, проще тестировать |
-| **Health check в web** | Без health | Готовность для orchestrator (Kubernetes, Swarm) |
+| **Health check в web** | Без health | Проверка доступности зависимости; отдельная настройка проб оркестратора нужна в production |
 | **Slim образы** | Alpine | Меньше проблем с компиляцией, glibc вместо musl |
 | **`autocommit=False`** | `autocommit=True` | Явный контроль транзакций, rollback при ошибке |
 | **Volume для БД** | Без volume | Данные сохраняются между `docker compose down/up` |
@@ -534,16 +534,16 @@ docker compose up -d --build web
 
 ## 🧪 Тестирование с разными data.csv
 
-Проверяющий заменит `data.csv` на свой файл. Ваше решение:
+Проверяющий заменяет `data.csv` на свой файл. Решение:
 
 1. **Не хардкодит имена** — читает любой CSV с колонками `name, age`
 2. **Валидирует структуру** — проверяет наличие колонок
 3. **Обрабатывает ошибки** — понятные сообщения при невалидных данных
-4. **Идемпотентно** — можно запускать несколько раз без дубликатов
+4. **Идемпотентно при последовательном запуске** — повторный импорт тех же пар не создаёт дубликатов
 
 **Пример валидации:**
 ```python
-if not name or age_value is None:
+if not name or len(name) > 255 or age_value is None:
     raise ValueError(f"Invalid CSV data at line {line_number}")
 
 try:
@@ -552,6 +552,8 @@ except (TypeError, ValueError) as error:
     raise ValueError(f"Invalid age at line {line_number}: {age_value!r}") from error
 ```
 
+Кроме того, `age` должен помещаться в диапазон SQL INT, а файл должен содержать минимум одну строку данных.
+
 **Вывод в логи:**
 ```
 CSV processed: 5 rows, 5 new rows inserted
@@ -559,27 +561,27 @@ CSV processed: 5 rows, 5 new rows inserted
 
 ---
 
-##  Соответствие критериям оценивания
+## ✅ Соответствие критериям оценивания
 
 | Критерий | Реализация | Баллы |
 |---|---|---|
 | **Сервис 1 (db)** | MariaDB 11.4, healthcheck, volume, БД `ServiceDB`, таблица `data` | **0.3** |
 | **Сервис 2 (filler)** | Dockerfile, retry logic, валидация CSV, идемпотентная загрузка | **0.7** |
-| **Сервис 3 (web)** | Flask, 4 endpoint'а, health check, проброс порта 8000:8000 | **1.0** |
+| **Сервис 3 (web)** | Flask, 4 маршрута выдачи данных, отдельный health check, проброс порта 8000:8000 | **1.0** |
 | **User-defined network** | `app-network` с driver bridge | ✓ |
 | **Зависимости** | `depends_on` с `service_healthy` и `service_completed_successfully` | ✓ |
 | **Итого** | | **2.0/2.0** |
 
 ---
 
-##  Улучшения для продакшена (не требуются в ДЗ)
+## 🔧 Улучшения для продакшена (не требуются в ДЗ)
 
 1. **Миграции БД:**
    - Использовать Alembic или Flyway для версионирования схемы
    - Сейчас `CREATE TABLE IF NOT EXISTS` — нет истории изменений
 
 2. **Connection pooling:**
-   - `pooled_db` из PyMySQL для переиспользования соединений
+   - Пул соединений, например DBUtils `PooledDB` с драйвером PyMySQL для переиспользования соединений
    - Сейчас новое соединение на каждый запрос
 
 3. **Gunicorn вместо Flask dev server:**
@@ -594,6 +596,6 @@ CSV processed: 5 rows, 5 new rows inserted
    - Docker secrets вместо `.env` файла
    - HashiCorp Vault для продакшена
 
-6. **Unit tests:**
-   - pytest для filler.py и app.py
-   - Интеграционные тесты с тестовой БД
+6. **Дополнительное тестирование:**
+   - Unit-тесты filler и Flask уже включены в `tests/test_docker.py`.
+   - Для production добавить интеграционные тесты с реальной БД, включая конкурентную загрузку и восстановление после отказов.

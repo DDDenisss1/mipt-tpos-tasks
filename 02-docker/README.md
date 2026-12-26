@@ -3,7 +3,7 @@
 ## 💡 Основная идея
 Необходимо создать два образа и написать docker-compose файл, с помощью которых будут развернуты три связанных сервиса.
 
-## Подробное описание
+## 📋 Подробное описание
 С помощью Docker Compose и Dockerfile необходимо создать 3 сервиса.
 Все сервисы должны находиться в одной docker-сети типа user-defined bridge (не дефолтной!).
 
@@ -12,7 +12,7 @@
 ### 🔹 Сервис-1. База данных
 - Образ: mariadb
 - Название сервиса: db
-- Название базы данные: ServiceDB
+- Название базы данных: ServiceDB
 - Название таблицы: data
 
 В БД будут храниться данные для веб-приложения Сервиса-3.
@@ -70,13 +70,18 @@ docker compose up -d --build
 
 ## 🧪 Локальная проверка
 
+Выполняйте из каталога `02-docker`.
+
 ```bash
 docker compose ps -a
 docker compose logs filler
 curl http://localhost:8000/data
 curl http://localhost:8000/health
+docker compose run --rm --no-deps filler
 docker compose down
 ```
+
+При повторном последовательном запуске filler для исходных пяти строк ожидается `5 rows, 0 new rows inserted`. Сценарий проверен в Docker Compose с MariaDB 11.4.
 
 Шаблон `.env.example` содержит только демонстрационные значения.
 Настоящий `.env` не добавляется в Git. Для повторного запуска данные
