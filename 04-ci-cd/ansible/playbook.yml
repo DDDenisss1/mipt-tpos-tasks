@@ -177,6 +177,8 @@
           - rpm
           - -Uvh
           - --replacepkgs
+          # RPM 4.11 требует разрешить замену файлов при обновлении пакета той же версии.
+          - --replacefiles
           - "/tmp/{{ package_name }}"
       when:
         - "'centos' in group_names"

@@ -3,17 +3,18 @@ set -e
 
 PACKAGE="wiki-collocations"
 VERSION="1.0"
-RPM_DIR="$(pwd)/build/rpm"
-
-rm -rf "$RPM_DIR"
+# Собираем во временном каталоге Linux: на Windows/WSL bind mount права могут быть 0777.
+RPM_DIR="$(mktemp -d)"
+trap 'rm -rf "$RPM_DIR"' EXIT
+chmod 0755 "$RPM_DIR"
 
 mkdir -p "$RPM_DIR"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
 mkdir -p dist
 
-cp project/task2_df.py "$RPM_DIR/SOURCES/"
-cp project/articles.tsv "$RPM_DIR/SOURCES/"
-cp project/stop_words.txt "$RPM_DIR/SOURCES/"
-cp requirements.txt "$RPM_DIR/SOURCES/"
+install -m 0644 project/task2_df.py "$RPM_DIR/SOURCES/"
+install -m 0644 project/articles.tsv "$RPM_DIR/SOURCES/"
+install -m 0644 project/stop_words.txt "$RPM_DIR/SOURCES/"
+install -m 0644 requirements.txt "$RPM_DIR/SOURCES/"
 
 # BuildArch: noarch, так как приложение не зависит от архитектуры процессора
 cat > "$RPM_DIR/SPECS/$PACKAGE.spec" <<'EOF'
