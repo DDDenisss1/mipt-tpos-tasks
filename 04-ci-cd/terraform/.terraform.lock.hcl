@@ -5,6 +5,7 @@ provider "registry.terraform.io/hashicorp/local" {
   version     = "2.9.1"
   constraints = "~> 2.5"
   hashes = [
+    "h1:qGLHCuYSus+uHNnoEL4SuJqOs5yrNOcB7gnuHoVqizo=",
     "h1:tX/GU6iR6pP5XMj3zo22mIsZEIW2GUZ9GxfVdo2KjoI=",
     "zh:25606c7a5e308144fb627f6e31611bb52ff72bb9ae2d27af39673ab1a6b3c1bf",
     "zh:2568c4ef4dab31821f6f7040af0d1a2aa2b9455b8d9cc546598b791b8ada34cd",
@@ -27,6 +28,7 @@ provider "registry.terraform.io/shekeriev/virtualbox" {
   constraints = "0.0.4"
   hashes = [
     "h1:3hkPWSEZw2w5Lne8EIaKfEfdlUeKkDCsnEtQTa/IDKc=",
+    "h1:mxbItWbB7QtqVgaaDJUQymGm8pmF3IexznNdUe2EeLU=",
     "zh:d8c52e9f691e1bea66c9908e8cb49942c7b173ef42d4366e2fb0fbdb0c20a0aa",
     "zh:d91cb8bf56a76fcf6241a97ae48d0f8fcaea3e62c24f717f1ea83b2db1ee72e3",
     "zh:f9df8319eb9b9b5b48fd23026df871b686b9e3e0b0b449dfeed1df4c93415371",

@@ -49,7 +49,7 @@
 **Требования**
 - Веб-сервер должен запускаться после Сервиса-1 и Сервиса-2
 - Веб-сервис соединяется с контейнером БД по сети, делает запрос, получает ответ и отдает данные в http ответе
-- Веб-сервер умеет принимать следующие http-запросы:
+- HTTP GET: `/`, `/data`, `/api/data`, `/get_data` — JSON со строками таблицы; `/health` — проверка доступности БД.
 - Веб-сервер должен запускаться на порту 8000
 - Контейнер с веб-сервером должен иметь проброшенный порт 8000:8000
 
@@ -57,6 +57,8 @@
 Проверяющий будет помещать рядом с вашим docker-compose.yaml собственный файл data.csv, собирать образы и запускать сервисы командой:
 
 ```bash
+cp .env.example .env
+# При необходимости измените значения для локального запуска.
 docker compose up -d --build
 ```
 
@@ -66,55 +68,17 @@ docker compose up -d --build
 
 В docker-compose.yaml должно быть прописано, что сервисы filler и web собираются при вызове команды проверки.
 
-## 📕 Кэш docker registry
-Важное уточнение. Для того, чтобы при тестировании задания система тестирования не упиралась в лимиты работы docker-registry, мы используем локальный кэшируемый registry registry-cache.atp-fivt.org. Для автоматического кэширования образов в dind контейнер из этого registry запускается такой код перед запуском тестов. Пожалуйста, учитывайте его при реализации вашего проекта (без лишних Dockerfile)
+## Локальная проверка
 
 ```bash
-# image pre-pull
-if [ -f "docker-compose.yaml" ]; then
-  DC_FILE="docker-compose.yaml"
-else
-  if [ -f "docker-compose.yml" ]; then
-    DC_FILE="docker-compose.yml"
-  else
-    FAIL "Файл docker-compose.yaml(.yml) не найден в корне проекта"
-    exit 1
-  fi
-fi
-
-grep "image:" "${DC_FILE}" | grep -oE "[^ ]*" | tail -n1 > _images.txt || :
-grep "dockerfile:" "${DC_FILE}" | grep -oE "[^ ]*" | tail -n1 > _dockerfiles_list.txt || :
-find . -type f -name "Dockerfile" > _dockerfiles_list.txt
-
-while read dockerfile; do
-  grep "FROM" "${dockerfile}" | grep -oE "[^ ]*" | grep -v -e "FROM" -e "AS" -e -- | head -n1 >> _images.txt
-done < _dockerfiles_list.txt
-LOG "found images:"
-cat _images.txt
-
-while read image; do
-  docker image pull registry-cache.atp-fivt.org/${image} || :
-done < _images.txt
+docker compose ps -a
+docker compose logs filler
+curl http://localhost:8000/data
+curl http://localhost:8000/health
+docker compose down
 ```
 
-**Код инициализации dind**
-```yaml
-image:
-  name: docker:rc-dind
-  entrypoint: [""]
-  pull_policy: if-not-present
-
-services:
-  - name: docker:dind
-    alias: dind
-
-variables:
-  DOCKER_TLS_CERTDIR: ""
-  DOCKER_HOST: tcp://dind:2375
-  DOCKER_DRIVER: overlay2
-  CI_DEPENDENCY_PROXY_SERVER: registry-cache.atp-fivt.org
-
-  DOCKER_BUILDKIT: 1
-  BUILDKIT_INLINE_CACHE: 1
-  COMPOSE_DOCKER_CLI_BUILD: 1
-```
+Шаблон `.env.example` содержит только демонстрационные значения.
+Настоящий `.env` не добавляется в Git. Для повторного запуска данные
+сохраняются в volume; для полного удаления учебной базы используйте
+`docker compose down -v` (удаляет данные).

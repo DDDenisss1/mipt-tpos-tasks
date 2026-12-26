@@ -96,3 +96,31 @@ def test_no_bigrams(spark, tmp_path):
     )
 
     assert result == []
+
+def test_article_boundaries_and_normalization(spark, tmp_path):
+    articles = tmp_path / "articles.tsv"
+    stop_words = tmp_path / "stop_words.txt"
+    articles.write_text(
+        "1\tNew  AND York\n1\tLos Angeles\n"
+        "bad\tIgnore This\n2\tSolo\n",
+        encoding="utf-8",
+    )
+    stop_words.write_text(" AND \n", encoding="utf-8")
+    assert calculate_collocations(
+        spark, str(articles), str(stop_words), min_count=1
+    ) == ["los_angeles", "new_york"]
+
+
+def test_invalid_threshold(spark):
+    with pytest.raises(ValueError, match="positive"):
+        calculate_collocations(spark, "unused", "unused", min_count=0)
+
+
+def test_single_distinct_bigram(spark, tmp_path):
+    articles = tmp_path / "articles.tsv"
+    stop_words = tmp_path / "stop_words.txt"
+    articles.write_text("1\tNew York\n2\tNew York\n", encoding="utf-8")
+    stop_words.write_text("the\n", encoding="utf-8")
+    assert calculate_collocations(
+        spark, str(articles), str(stop_words), min_count=1
+    ) == []

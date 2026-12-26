@@ -91,7 +91,7 @@
 
     - name: Download package from GitLab
       ansible.builtin.get_url:
-        url: "{{ gitlab_url }}/api/v4/projects/{{ gitlab_project | urlencode | replace('/', '%2F') }}/jobs/artifacts/{{ gitlab_ref }}/raw/dist/{{ package_name }}?job={{ build_job }}"
+        url: "{{ gitlab_url }}/api/v4/projects/{{ gitlab_project | urlencode | replace('/', '%2F') }}/jobs/artifacts/{{ gitlab_ref | urlencode | replace('/', '%2F') }}/raw/dist/{{ package_name }}?job={{ build_job }}"
         headers:
           PRIVATE-TOKEN: "{{ lookup('env', 'GITLAB_TOKEN') }}"
         dest: "/tmp/{{ package_name }}"
@@ -111,13 +111,37 @@
       register: local_package_result
       when: use_local_packages | bool
 
-    - name: Install DEB package
-      ansible.builtin.apt:
-        deb: "/tmp/{{ package_name }}"
-        state: present
+    # Артефакты с одной версией пакета могут иметь разное содержимое.
+    - name: Calculate package checksum
+      ansible.builtin.stat:
+        path: "/tmp/{{ package_name }}"
+        checksum_algorithm: sha256
+      register: package_stat
+
+    - name: Check deployed checksum
+      ansible.builtin.stat:
+        path: "{{ app_dir }}/.package-sha256"
+      register: checksum_stat
+
+    - name: Read deployed checksum
+      ansible.builtin.slurp:
+        src: "{{ app_dir }}/.package-sha256"
+      register: deployed_checksum
+      when: checksum_stat.stat.exists
+
+    - name: Check installed DEB package
+      ansible.builtin.command:
+        expand_argument_vars: false
+        argv:
+          - dpkg-query
+          - -W
+          - "-f=${Status}"
+          - wiki-collocations
+      register: deb_check
+      changed_when: false
+      failed_when: deb_check.rc not in [0, 1]
       when: "'ubuntu' in group_names"
 
-    # Проверяем наличие RPM-пакета на CentOS
     - name: Check installed RPM package
       ansible.builtin.command:
         cmd: rpm -q wiki-collocations
@@ -126,15 +150,45 @@
       failed_when: rpm_check.rc not in [0, 1]
       when: "'centos' in group_names"
 
+    - name: Check whether package needs installation
+      ansible.builtin.set_fact:
+        install_required: >-
+          {{
+            (deployed_checksum.content | default('') | b64decode | trim)
+              != package_stat.stat.checksum
+            or ('ubuntu' in group_names and
+                (deb_check.rc != 0 or deb_check.stdout != 'install ok installed'))
+            or ('centos' in group_names and rpm_check.rc != 0)
+          }}
+
+    - name: Install DEB package
+      ansible.builtin.command:
+        argv:
+          - dpkg
+          - -i
+          - "/tmp/{{ package_name }}"
+      when:
+        - "'ubuntu' in group_names"
+        - install_required | bool
+
     - name: Install RPM package
       ansible.builtin.command:
-        cmd: "rpm -Uvh --replacepkgs /tmp/{{ package_name }}"
+        argv:
+          - rpm
+          - -Uvh
+          - --replacepkgs
+          # RPM 4.11 требует разрешить замену файлов при обновлении пакета той же версии.
+          - --replacefiles
+          - "/tmp/{{ package_name }}"
       when:
         - "'centos' in group_names"
-        - >
-          rpm_check.rc != 0 or
-          (local_package_result.changed | default(false)) or
-          (downloaded_package_result.changed | default(false))
+        - install_required | bool
+
+    - name: Record installed package checksum
+      ansible.builtin.copy:
+        dest: "{{ app_dir }}/.package-sha256"
+        content: "{{ package_stat.stat.checksum }}\n"
+        mode: "0644"
 
     - name: Create virtual environment
       ansible.builtin.command:

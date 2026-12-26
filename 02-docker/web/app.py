@@ -36,7 +36,8 @@ def get_rows():
 
         except pymysql.MySQLError as error:
             last_error = error
-            time.sleep(2)
+            if attempt < 9:
+                time.sleep(2)
 
     raise last_error
 

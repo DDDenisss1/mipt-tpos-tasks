@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 import argparse
-import os
+import fcntl
+import re
+import socket
 import shutil
 import subprocess
 import sys
@@ -11,188 +13,139 @@ import zipfile
 from pathlib import Path
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def valid_name(name):
+    return re.fullmatch(r"[a-z]{1,32}", name) is not None
+
+
+def tmux(*args):
+    return subprocess.run(["tmux", *args], capture_output=True, text=True)
+
+
 def get_server_port(name):
-    """Получить порт сервера по имени из .port файла"""
-    port_file = Path(name) / '.port'
-    if port_file.exists():
-        try:
-            return int(port_file.read_text().strip())
-        except ValueError:
-            return None
+    directory = Path(name)
+    if not valid_name(name) or directory.is_symlink() or not directory.is_dir():
+        return None
+    try:
+        port = int((directory / ".port").read_text())
+        window = (directory / ".window").read_text().strip()
+        if 1 <= port <= 65535 and re.fullmatch(r"@[0-9]+", window):
+            return port
+    except (OSError, ValueError):
+        pass
     return None
 
 
 def get_all_servers():
-    """Получить список всех запущенных серверов, отсортированный лексикографически"""
-    servers = []
-    for item in Path('.').iterdir():
-        if item.is_dir() and (item / 'server.py').exists():
-            servers.append(item.name)
-    return sorted(servers)
+    # Не считаем произвольную папку с server.py управляемым сервером.
+    return sorted(p.name for p in Path(".").iterdir()
+                  if get_server_port(p.name) is not None)
 
 
 def is_port_in_use(port):
-    """Проверить, занят ли порт каким-либо процессом"""
-    import socket
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.settimeout(1)
-        return s.connect_ex(('localhost', port)) == 0
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind(("", port))
+        except OSError:
+            return True
+        return False
 
 
-def kill_server_process(name, port):
-    """Убить процесс сервера через tmux"""
-    # Сначала пробуем отправить Ctrl+C в tmux окно
-    subprocess.run(
-        ['tmux', 'send-keys', '-t', f'homework:{name}', 'C-c'],
-        capture_output=True
+def owned_window(name, window):
+    result = tmux("display-message", "-p", "-t", window,
+                  "#{session_name}\t#{window_name}\t#{pane_current_path}")
+    return result.returncode == 0 and result.stdout.rstrip("\n") == (
+        f"homework\t{name}\t{Path(name).resolve()}"
     )
-    time.sleep(0.3)
-    
-    # Если не помогло, убиваем по порту через fuser
-    if port:
-        subprocess.run(
-            ['fuser', '-k', f'{port}/tcp'],
-            capture_output=True
-        )
-    time.sleep(0.2)
+
+
+def kill_server_process(name, window):
+    # Завершаем только своё окно, а не произвольный процесс на порту.
+    if owned_window(name, window):
+        tmux("send-keys", "-t", window, "C-c")
+        time.sleep(0.3)
+        if owned_window(name, window):
+            tmux("kill-window", "-t", window)
+            if owned_window(name, window):
+                raise RuntimeError(f"Unable to stop tmux window {window}")
 
 
 def start_server(name, port):
-    # Проверка: существует ли уже сервер с таким именем (exit 1)
-    if Path(name).exists() and (Path(name) / 'server.py').exists():
+    if not valid_name(name) or not 1 <= port <= 65535:
         sys.exit(1)
-
-    # Проверка: существует ли сервер с таким портом (exit 2)
-    for server_name in get_all_servers():
-        if get_server_port(server_name) == port:
-            sys.exit(2)
-
-    # Проверка: порт занят другим (не нашим сервером) процессом (exit 3)
+    directory = Path(name)
+    if directory.exists() or directory.is_symlink():
+        sys.exit(1)
+    if any(get_server_port(server) == port for server in get_all_servers()):
+        sys.exit(2)
     if is_port_in_use(port):
         sys.exit(3)
-
-    # Создание папки
-    Path(name).mkdir(parents=True, exist_ok=True)
-
-    # Копирование server.py из текущей директории (где лежит homework)
-    source_server = Path('server.py')
-    if not source_server.exists():
+    if not Path("server.py").is_file():
         print("server.py not found", file=sys.stderr)
-        shutil.rmtree(name, ignore_errors=True)
         sys.exit(1)
-    shutil.copy(source_server, Path(name) / 'server.py')
 
-    # Сохранение порта
-    (Path(name) / '.port').write_text(str(port))
-
-    # Команда для запуска сервера внутри папки с редиректом stdout
-    server_cmd = f"python3 server.py --port {port} > out.txt"
-
-    # Проверка, существует ли tmux-сессия homework
-    has_session = subprocess.run(
-        ['tmux', 'has-session', '-t', 'homework'],
-        capture_output=True
-    )
-
-    if has_session.returncode != 0:
-        # Создаём сессию сразу с окном нашего сервера (без дефолтного окна)
-        subprocess.run(
-            ['tmux', 'new-session', '-d', '-s', 'homework', '-n', name,
-             f'cd {name} && {server_cmd}'],
-            capture_output=True
-        )
-    else:
-        # Сессия уже есть — добавляем новое окно
-        subprocess.run(
-            ['tmux', 'new-window', '-t', 'homework', '-n', name,
-             f'cd {name} && {server_cmd}'],
-            capture_output=True
-        )
-
-    # Ждём 3 секунды для запуска сервера
-    time.sleep(3)
-
-    # Проверка healthcheck (продвинутый поток)
+    directory.mkdir()
+    window = None
+    success = False
     try:
-        response = urllib.request.urlopen(
-            f'http://localhost:{port}/healthcheck',
-            timeout=5
-        )
-        code = response.getcode()
-        if code != 200:
-            print(f"Bad response code: {code}", file=sys.stderr)
+        shutil.copy("server.py", directory / "server.py")
+        (directory / ".port").write_text(str(port))
+        command = f"exec python3 server.py --port {port} > out.txt"
+        options = ["-d", "-n", name, "-c", str(directory.resolve()),
+                   "-P", "-F", "#{window_id}", command]
+        if tmux("has-session", "-t", "=homework").returncode == 0:
+            result = tmux("new-window", "-t", "homework:", *options)
+        else:
+            result = tmux("new-session", "-s", "homework", *options)
+        if result.returncode != 0:
+            print(result.stderr.strip(), file=sys.stderr)
             sys.exit(4)
-    except urllib.error.HTTPError as e:
-        print(f"Bad response code: {e.code}", file=sys.stderr)
-        sys.exit(4)
-    except Exception:
-        # Сервер не запустился или не отвечает - выходим с 4
-        sys.exit(4)
+        window = result.stdout.strip()
+        (directory / ".window").write_text(window)
+        time.sleep(3)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+        try:
+            with opener.open(f"http://127.0.0.1:{port}/healthcheck", timeout=5) as response:
+                if response.getcode() != 200:
+                    print(f"Bad response code: {response.getcode()}", file=sys.stderr)
+                    sys.exit(4)
+        except urllib.error.HTTPError as error:
+            print(f"Bad response code: {error.code}", file=sys.stderr)
+            sys.exit(4)
+        except (OSError, urllib.error.URLError):
+            sys.exit(4)
+        if not owned_window(name, window):
+            sys.exit(4)
+        success = True
+    finally:
+        if not success:
+            if window:
+                kill_server_process(name, window)
+            shutil.rmtree(directory)
 
 
 def stop_server(name):
-    server_dir = Path(name)
-
-    # Проверка, что сервер существует
-    if not server_dir.exists() or not (server_dir / 'server.py').exists():
+    if get_server_port(name) is None:
         return
-
-    # Получение порта
-    port = get_server_port(name)
-
-    # Остановка процесса (передаём name для tmux)
-    kill_server_process(name, port)
-
-    # Бэкап out.txt
-    backup_dir = Path('.backup')
+    directory = Path(name)
+    window = (directory / ".window").read_text().strip()
+    kill_server_process(name, window)
+    backup_dir = Path(".backup")
     backup_dir.mkdir(exist_ok=True)
-
-    out_file = server_dir / 'out.txt'
+    out_file = directory / "out.txt"
     if out_file.exists():
-        timestamp = int(time.time())
-        backup_name = f'out_{name}_{timestamp}.txt'
-        shutil.copy(out_file, backup_dir / backup_name)
-
-    # Закрытие tmux-окна
-    subprocess.run(
-        ['tmux', 'kill-window', '-t', f'homework:{name}'],
-        capture_output=True
-    )
-
-    # Удаление папки сервера
-    shutil.rmtree(server_dir, ignore_errors=True)
+        shutil.copy(out_file, backup_dir / f"out_{name}_{int(time.time())}.txt")
+    shutil.rmtree(directory)
 
 
 def stop_all():
-    servers = get_all_servers()
-
-    # Остановка каждого сервера
-    for name in servers:
-        port = get_server_port(name)
-        kill_server_process(name, port)
-
-    # Небольшая пауза, чтобы все процессы завершились
-    if servers:
-        time.sleep(0.5)
-
-    # Бэкап out.txt и удаление папок
-    backup_dir = Path('.backup')
-    backup_dir.mkdir(exist_ok=True)
-
-    for name in servers:
-        server_dir = Path(name)
-        out_file = server_dir / 'out.txt'
-        if out_file.exists():
-            timestamp = int(time.time())
-            backup_name = f'out_{name}_{timestamp}.txt'
-            shutil.copy(out_file, backup_dir / backup_name)
-        shutil.rmtree(server_dir, ignore_errors=True)
-
-    # Закрытие всей tmux-сессии
-    subprocess.run(
-        ['tmux', 'kill-session', '-t', 'homework'],
-        capture_output=True
-    )
+    for name in get_all_servers():
+        stop_server(name)
 
 
 def collect_all(zip_mode=False):
@@ -243,16 +196,18 @@ def main():
 
     args = parser.parse_args()
 
-    if args.command == 'start':
-        start_server(args.name, args.port)
-    elif args.command == 'stop':
-        stop_server(args.name)
-    elif args.command == 'stop_all':
-        stop_all()
-    elif args.command == 'collect_all':
-        collect_all(args.zip)
-    else:
-        parser.print_help()
+    with open(".homework.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if args.command == 'start':
+            start_server(args.name, args.port)
+        elif args.command == 'stop':
+            stop_server(args.name)
+        elif args.command == 'stop_all':
+            stop_all()
+        elif args.command == 'collect_all':
+            collect_all(args.zip)
+        else:
+            parser.print_help()
 
 
 if __name__ == '__main__':

@@ -3,18 +3,19 @@ set -e
 
 PACKAGE="wiki-collocations"
 VERSION="1.0"
-BUILD_DIR="build/deb"
-
-rm -rf "$BUILD_DIR"
+# Собираем во временном каталоге Linux: на Windows/WSL bind mount права могут быть 0777.
+BUILD_DIR="$(mktemp -d)"
+trap 'rm -rf "$BUILD_DIR"' EXIT
+chmod 0755 "$BUILD_DIR"
 
 mkdir -p "$BUILD_DIR/DEBIAN"
 mkdir -p "$BUILD_DIR/opt/$PACKAGE"
 mkdir -p dist
 
-cp project/task2_df.py "$BUILD_DIR/opt/$PACKAGE/"
-cp project/articles.tsv "$BUILD_DIR/opt/$PACKAGE/"
-cp project/stop_words.txt "$BUILD_DIR/opt/$PACKAGE/"
-cp requirements.txt "$BUILD_DIR/opt/$PACKAGE/"
+install -m 0644 project/task2_df.py "$BUILD_DIR/opt/$PACKAGE/"
+install -m 0644 project/articles.tsv "$BUILD_DIR/opt/$PACKAGE/"
+install -m 0644 project/stop_words.txt "$BUILD_DIR/opt/$PACKAGE/"
+install -m 0644 requirements.txt "$BUILD_DIR/opt/$PACKAGE/"
 
 # Architecture: all, так как приложение не зависит от архитектуры процессора
 cat > "$BUILD_DIR/DEBIAN/control" <<EOF

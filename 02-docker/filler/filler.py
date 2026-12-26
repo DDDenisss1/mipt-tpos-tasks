@@ -17,9 +17,9 @@ def connect():
     )
 
 
-def read_csv():
+def read_csv(path=None):
     with open(
-        "/app/data.csv",
+        path or os.environ.get("CSV_PATH", "/app/data.csv"),
         "r",
         encoding="utf-8-sig",
         newline="",
@@ -39,7 +39,7 @@ def read_csv():
             name = (row.get("name") or "").strip()
             age_value = row.get("age")
 
-            if not name or age_value is None:
+            if not name or len(name) > 255 or age_value is None:
                 raise ValueError(
                     f"Invalid CSV data at line {line_number}"
                 )
@@ -52,6 +52,8 @@ def read_csv():
                     f"{age_value!r}"
                 ) from error
 
+            if not -(2**31) <= age < 2**31:
+                raise ValueError(f"Age outside INT range at line {line_number}")
             rows.append((name, age))
 
         if not rows:
@@ -61,6 +63,7 @@ def read_csv():
 
 
 def main():
+    rows = read_csv()
     connection = None
 
     for attempt in range(30):
@@ -73,7 +76,8 @@ def main():
                 f"{error}",
                 flush=True,
             )
-            time.sleep(2)
+            if attempt < 29:
+                time.sleep(2)
 
     if connection is None:
         print(
@@ -83,8 +87,6 @@ def main():
         sys.exit(1)
 
     try:
-        rows = read_csv()
-
         with connection.cursor() as cursor:
             cursor.execute(
                 """
